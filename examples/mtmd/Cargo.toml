@@ -18,9 +18,6 @@ metal = ["llama-cpp-2/metal"]
 vulkan = ["llama-cpp-2/vulkan"]
 mkl = ["llama-cpp-2/mkl"]
 
-[lints]
-workspace = true
-
 [[example]]
 name = "mtmd"
 path = "src/mtmd.rs"
