@@ -18,6 +18,22 @@ pub struct FitResult {
     pub n_ctx: u32,
 }
 
+/// A second model to fit alongside the main one in [`LlamaModelParams::fit_params`], such as a
+/// draft model. Its memory is laid out on the main model's devices and measured at the main
+/// model's context size.
+#[cfg(feature = "common")]
+#[derive(Debug)]
+pub struct FitExtraModel<'a> {
+    /// Path to the extra model's GGUF file.
+    pub model_path: &'a CStr,
+    /// The extra model's parameters, as it will be loaded.
+    pub params: &'a mut LlamaModelParams,
+    /// The extra model's context parameters; the fit sets `n_ctx` to the main model's context.
+    pub context_params: &'a mut LlamaContextParams,
+    /// The weights are already counted in the main model, as for an MTP context of the same model.
+    pub shares_model: bool,
+}
+
 /// Error returned by [`LlamaModelParams::fit_params`].
 #[cfg(feature = "common")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -260,8 +276,11 @@ impl LlamaModelParams {
 
 impl LlamaModelParams {
     /// Adds buffer type overides to move all mixture-of-experts layers to CPU.
+    ///
+    /// The pattern matches llama.cpp's `LLM_FFN_EXPS_REGEX` (`common/common.h`), including the
+    /// fused `ffn_gate_up_exps` tensors some architectures use.
     pub fn add_cpu_moe_override(self: Pin<&mut Self>) {
-        self.add_cpu_buft_override(c"\\.ffn_(up|down|gate)_(ch|)exps");
+        self.add_cpu_buft_override(c"\\.ffn_(up|down|gate|gate_up)_(ch|)exps");
     }
 
     /// Appends a buffer type override to the model parameters, to move layers matching pattern to CPU.
@@ -307,13 +326,14 @@ impl LlamaModelParams {
     /// [`fit_params`](Self::fit_params) it reflects the overrides the auto-fit chose — for example
     /// the routed-expert tensors (`blk.<N>.ffn_(up|down|gate_up|gate)_(ch|)exps`) a
     /// mixture-of-experts fit assigns to the CPU buffer type to make the model fit. Returns an empty
-    /// vector when no overrides are set. The trailing null-terminator entry the override list
-    /// carries is skipped; only entries with a non-null pattern are returned.
+    /// vector when no overrides are set. The list ends at the first null-terminator entry, as it
+    /// does for llama.cpp: the auto-fit tries several placements in the same buffer, so patterns
+    /// of a longer, discarded one can remain behind the terminator.
     #[must_use]
     pub fn tensor_buft_override_patterns(&self) -> Vec<String> {
         self.buft_overrides
             .iter()
-            .filter(|o| !o.pattern.is_null())
+            .take_while(|o| !o.pattern.is_null())
             .map(|o| {
                 // SAFETY: a non-null `pattern` is a NUL-terminated C string. For fit-produced
                 // overrides it points into process-lifetime function-local `static` storage in
@@ -347,6 +367,8 @@ impl LlamaModelParams {
     /// - No `tensor_buft_overrides` may be set. Do not call
     ///   [`add_cpu_buft_override`](Self::add_cpu_buft_override) or
     ///   [`add_cpu_moe_override`](Self::add_cpu_moe_override) before this.
+    /// - No tensor split may be set. A split from
+    ///   [`with_tensor_split`](Self::with_tensor_split) is discarded and replaced by the fitted one.
     /// - `cparams.n_ctx` is only auto-selected if it is `0`; otherwise it is left alone.
     ///
     /// # Arguments
@@ -356,6 +378,7 @@ impl LlamaModelParams {
     /// - `margins` — memory margin per device in bytes. Must have at least
     ///   `llama_max_devices()` elements.
     /// - `n_ctx_min` — minimum context size to preserve when reducing memory usage.
+    /// - `extra` — a model to fit alongside this one, such as a draft model; `None` if there is none.
     /// - `log_level` — minimum log level for fitting output; lower levels are routed
     ///   to the debug log.
     ///
@@ -374,6 +397,7 @@ impl LlamaModelParams {
         cparams: &mut LlamaContextParams,
         margins: &mut [usize],
         n_ctx_min: u32,
+        extra: Option<FitExtraModel<'_>>,
         log_level: llama_cpp_sys_2::ggml_log_level,
     ) -> Result<FitResult, FitError> {
         let max_devices = unsafe { llama_cpp_sys_2::llama_max_devices() };
@@ -397,6 +421,13 @@ impl LlamaModelParams {
         self.params.tensor_split = null::<f32>();
         self.params.tensor_buft_overrides = null();
 
+        let extra_model = extra.map(|e| llama_cpp_sys_2::llama_rs_fit_extra_model {
+            path_model: e.model_path.as_ptr(),
+            mparams: &raw mut e.params.params,
+            cparams: &raw mut e.context_params.context_params,
+            shares_model: e.shares_model,
+        });
+
         let status = unsafe {
             llama_cpp_sys_2::llama_rs_fit_params(
                 model_path.as_ptr(),
@@ -406,7 +437,9 @@ impl LlamaModelParams {
                 self.buft_overrides.as_mut_ptr(),
                 margins.as_mut_ptr(),
                 n_ctx_min,
-                std::ptr::null_mut(),
+                extra_model
+                    .as_ref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref),
                 log_level,
             )
         };
@@ -558,6 +591,44 @@ impl LlamaModelParams {
     pub fn with_split_mode(mut self, split_mode: LlamaSplitMode) -> Self {
         self.params.split_mode = split_mode.into();
         self
+    }
+
+    /// Sets each device's share of the model, parallel to
+    /// [`with_devices`](Self::with_devices).
+    ///
+    /// Shares are relative, so they need not sum to one. An empty slice clears the split and
+    /// restores llama.cpp's default, which distributes in proportion to free memory. The
+    /// slice is padded with zeroes to `llama_max_devices()`, as the C API requires.
+    ///
+    /// The pointer handed to llama.cpp addresses the `Vec`'s heap buffer, not this struct, so
+    /// it survives the moves that builder chaining performs.
+    ///
+    /// # Errors
+    /// Returns `LlamaCppError::MaxDevicesExceeded` if `split` is longer than
+    /// `llama_max_devices()`.
+    pub fn with_tensor_split(mut self, split: &[f32]) -> Result<Self, LlamaCppError> {
+        if split.is_empty() {
+            self.tensor_split.clear();
+            self.params.tensor_split = null::<f32>();
+            return Ok(self);
+        }
+        let max_devices = crate::max_devices();
+        if split.len() > max_devices {
+            return Err(LlamaCppError::MaxDevicesExceeded(max_devices));
+        }
+        self.tensor_split.clear();
+        self.tensor_split.extend_from_slice(split);
+        self.tensor_split.resize(max_devices, 0.0);
+        self.params.tensor_split = self.tensor_split.as_ptr();
+        Ok(self)
+    }
+
+    /// Each device's share of the model, as last set by
+    /// [`with_tensor_split`](Self::with_tensor_split). Empty when the split is llama.cpp's
+    /// free-memory default.
+    #[must_use]
+    pub fn tensor_split(&self) -> &[f32] {
+        &self.tensor_split
     }
 
     /// sets `devices`
@@ -713,7 +784,7 @@ mod tests {
         params.as_mut().add_cpu_moe_override();
         assert_eq!(
             params.tensor_buft_override_patterns(),
-            vec!["\\.ffn_(up|down|gate)_(ch|)exps".to_owned()],
+            vec!["\\.ffn_(up|down|gate|gate_up)_(ch|)exps".to_owned()],
         );
     }
 
@@ -740,6 +811,22 @@ mod tests {
     }
 
     #[test]
+    fn tensor_buft_override_patterns_stop_at_the_terminator() {
+        // `fit_params` writes every placement it tries into the same buffer, each ending in a
+        // null terminator. A shorter final list leaves the tail of a longer one behind it.
+        let mut params = pin!(LlamaModelParams::default());
+        params.as_mut().add_cpu_buft_override(c"blk\\.0\\.ffn_down");
+        params.as_mut().add_cpu_buft_override(c"blk\\.1\\.ffn_down");
+        params.as_mut().add_cpu_buft_override(c"blk\\.2\\.ffn_down");
+        params.buft_overrides[1].pattern = std::ptr::null();
+
+        assert_eq!(
+            params.tensor_buft_override_patterns(),
+            vec!["blk\\.0\\.ffn_down".to_owned()],
+        );
+    }
+
+    #[test]
     fn kv_override_appends_on_second_call() {
         // Same [filled, null-terminator] layout as the buffer overrides: the second call has to
         // write into the terminator, not back into slot 0.
@@ -756,6 +843,32 @@ mod tests {
         assert_eq!(kv_overrides[0].0.to_bytes(), b"first");
         assert_eq!(kv_overrides[1].0.to_bytes(), b"second");
         assert_eq!(kv_overrides[1].1, ParamOverrideValue::Int(2));
+    }
+
+    #[test]
+    fn tensor_split_round_trips_and_pads() {
+        let max = crate::max_devices();
+        let params = LlamaModelParams::default()
+            .with_tensor_split(&[0.25, 0.75])
+            .expect("two devices is under any max");
+        assert_eq!(params.tensor_split().len(), max);
+        assert_eq!(&params.tensor_split()[..2], &[0.25, 0.75]);
+        assert!(params.tensor_split()[2..].iter().all(|share| *share == 0.0));
+
+        // The pointer must survive the moves builder chaining performs.
+        let params = params.with_n_gpu_layers(99);
+        assert_eq!(&params.tensor_split()[..2], &[0.25, 0.75]);
+
+        let cleared = params.with_tensor_split(&[]).expect("empty clears");
+        assert!(cleared.tensor_split().is_empty());
+    }
+
+    #[test]
+    fn tensor_split_rejects_more_devices_than_llama_supports() {
+        let too_many = vec![1.0_f32; crate::max_devices() + 1];
+        assert!(LlamaModelParams::default()
+            .with_tensor_split(&too_many)
+            .is_err());
     }
 
     #[test]
