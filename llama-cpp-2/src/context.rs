@@ -1,12 +1,13 @@
 //! Safe wrapper around `llama_context`.
 
 use std::cell::Cell;
+use std::ffi::c_void;
 use std::fmt::{Debug, Formatter};
 use std::marker::PhantomData;
 use std::num::NonZeroI32;
 use std::slice;
 
-use crate::context::params::EvalCallback;
+use crate::context::params::{abort_callback_trampoline, AbortCallback, EvalCallback};
 use crate::llama_batch::LlamaBatch;
 use crate::model::{LlamaLoraAdapter, LlamaModel};
 use crate::ptr::Ptr;
@@ -20,7 +21,6 @@ use crate::{
     LlamaLoraAdapterRemoveError, LlamaLoraAdapterSetError,
 };
 
-mod abort_callback;
 pub mod kv_cache;
 pub mod params;
 pub mod session;
@@ -31,8 +31,8 @@ pub struct LlamaContext<'a> {
     pub(crate) context: Ptr<llama_cpp_sys_2::llama_context>,
     /// Backend samplers kept alive for the context's lifetime.
     _backend_samplers: Vec<(i32, LlamaSampler)>,
-    /// Registered with llama.cpp; `Drop` frees the native context before this field.
-    abort_callback: Option<Box<abort_callback::AbortCallback>>,
+    /// Kept alive for the context's `abort_callback`; dropped after `Drop` frees the context.
+    abort_callback: Option<Box<AbortCallback>>,
     /// Kept alive for the context's `cb_eval`; dropped after `Drop` frees the context.
     _eval_callback: Option<Box<EvalCallback>>,
     /// The context internally holds a reference to the model, which can be
@@ -44,7 +44,7 @@ pub struct LlamaContext<'a> {
 }
 
 // SAFETY: The context itself isn't inherently bound to any particular thread,
-// and all the extra state we store (LlamaSampler, EvalCallback) is `Send` too.
+// and all the extra state we store (LlamaSampler, EvalCallback, AbortCallback) is `Send` too.
 //
 // A lot of operations mutate internal state though (`ctx->synchronize()`),
 // which means that this cannot be `Sync`, see `synchronizable_ptr` below.
@@ -62,11 +62,12 @@ impl<'model> LlamaContext<'model> {
     pub(crate) fn new(
         llama_context: Ptr<llama_cpp_sys_2::llama_context>,
         eval_callback: Option<Box<EvalCallback>>,
+        abort_callback: Option<Box<AbortCallback>>,
     ) -> Self {
         Self {
             context: llama_context,
             _backend_samplers: Vec::new(),
-            abort_callback: None,
+            abort_callback,
             _eval_callback: eval_callback,
             model: PhantomData,
             data: PhantomData,
@@ -77,11 +78,12 @@ impl<'model> LlamaContext<'model> {
         llama_context: Ptr<llama_cpp_sys_2::llama_context>,
         backend_samplers: Vec<(i32, LlamaSampler)>,
         eval_callback: Option<Box<EvalCallback>>,
+        abort_callback: Option<Box<AbortCallback>>,
     ) -> Self {
         Self {
             context: llama_context,
             _backend_samplers: backend_samplers,
-            abort_callback: None,
+            abort_callback,
             _eval_callback: eval_callback,
             model: PhantomData,
             data: PhantomData,
@@ -114,32 +116,45 @@ impl<'model> LlamaContext<'model> {
     /// Install a callback polled during `decode`/`encode`; returning `true` aborts the
     /// call with [`DecodeError::Aborted`] or [`EncodeError::Aborted`].
     ///
-    /// The callback may run on a compute thread, so signal it through shared state such
-    /// as an [`std::sync::atomic::AtomicBool`]. Polling is backend-dependent: the CPU
-    /// backend checks between graph operations; the bundled Metal backend does not check
-    /// once GPU work is submitted.
+    /// The callback may run on compute threads across backends, so signal it through
+    /// shared state such as an [`std::sync::atomic::AtomicBool`]. Polling is
+    /// backend-dependent: the CPU backend checks between graph operations; the bundled
+    /// Metal backend does not check once GPU work is submitted. A panic in the callback
+    /// aborts the process.
     pub fn set_abort_callback<F>(&mut self, callback: F)
     where
         F: Fn() -> bool + Send + Sync + 'static,
     {
-        self.replace_abort_callback(Some(Box::new(abort_callback::AbortCallback::new(callback))));
+        // `llama_decode`/`llama_encode` dispatch work asynchronously via
+        // `ggml_backend_sched_graph_compute_async`, and `llama_set_abort_callback`
+        // updates backends without synchronizing first; wait for in-flight work
+        // before replacing or dropping the previous callback.
+        self.synchronize();
+        let old = self.abort_callback.take();
+        let callback_ptr = self.abort_callback.insert(Box::new(callback));
+        let data = (&raw const **callback_ptr).cast_mut().cast::<c_void>();
+        unsafe {
+            llama_cpp_sys_2::llama_set_abort_callback(
+                self.context.as_mut_ptr(),
+                Some(abort_callback_trampoline::<F>),
+                data,
+            );
+        }
+        drop(old);
     }
 
     /// Remove the installed abort callback, if any.
     pub fn clear_abort_callback(&mut self) {
-        self.replace_abort_callback(None);
-    }
-
-    fn replace_abort_callback(&mut self, callback: Option<Box<abort_callback::AbortCallback>>) {
+        // See `set_abort_callback` for why we synchronize before unregistering/dropping.
         self.synchronize();
-        let context = self.context.as_mut_ptr();
-        abort_callback::replace(
-            &mut self.abort_callback,
-            callback,
-            |callback, data| unsafe {
-                llama_cpp_sys_2::llama_set_abort_callback(context, callback, data);
-            },
-        );
+        unsafe {
+            llama_cpp_sys_2::llama_set_abort_callback(
+                self.context.as_mut_ptr(),
+                None,
+                std::ptr::null_mut(),
+            );
+        }
+        self.abort_callback = None;
     }
 
     /// Decodes the batch.

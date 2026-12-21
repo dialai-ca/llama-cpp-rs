@@ -1,11 +1,22 @@
 //! A safe wrapper around `llama_context_params`.
 mod get_set;
 
+use std::ffi::c_void;
 use std::fmt::{self, Debug, Formatter};
 
 /// A closure for llama.cpp to call as a context's `cb_eval`.
 pub(crate) type EvalCallback =
     dyn FnMut(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool + Send + 'static;
+
+/// A closure for llama.cpp to call as a context's `abort_callback`.
+pub(crate) type AbortCallback = dyn Fn() -> bool + Send + Sync + 'static;
+
+pub(crate) unsafe extern "C" fn abort_callback_trampoline<F: Fn() -> bool>(
+    data: *mut c_void,
+) -> bool {
+    let callback = unsafe { &*data.cast::<F>() };
+    callback()
+}
 
 /// A rusty wrapper around `rope_scaling_type`.
 #[repr(i8)]
@@ -307,6 +318,8 @@ pub struct LlamaContextParams {
     pub(crate) context_params: llama_cpp_sys_2::llama_context_params,
     /// What `context_params.cb_eval_user_data` points to, kept for the context to take.
     pub(crate) eval_callback: Option<Box<EvalCallback>>,
+    /// What `context_params.abort_callback_data` points to, kept for the context to take.
+    pub(crate) abort_callback: Option<Box<AbortCallback>>,
 }
 
 impl Debug for LlamaContextParams {
@@ -314,12 +327,13 @@ impl Debug for LlamaContextParams {
         f.debug_struct("LlamaContextParams")
             .field("context_params", &self.context_params)
             .field("eval_callback", &self.eval_callback.is_some())
+            .field("abort_callback", &self.abort_callback.is_some())
             .finish()
     }
 }
 
-// SAFETY: The raw pointers in `llama_context_params` are `Send`, and so is
-// the `EvalCallback` which we store too.
+// SAFETY: The raw pointers in `llama_context_params` are `Send`, and so are
+// `EvalCallback` and `AbortCallback` which we store too.
 unsafe impl Send for LlamaContextParams {}
 
 /// Default parameters for `LlamaContext`. (as defined in llama.cpp by `llama_context_default_params`)
@@ -336,6 +350,7 @@ impl Default for LlamaContextParams {
         Self {
             context_params,
             eval_callback: None,
+            abort_callback: None,
         }
     }
 }
@@ -356,6 +371,7 @@ mod tests {
             // SAFETY: zero is a value of every field.
             context_params: unsafe { std::mem::zeroed() },
             eval_callback: None,
+            abort_callback: None,
         }
         .with_eval_callback(move |_tensor, _ask| {
             calls += 1;
@@ -369,6 +385,31 @@ mod tests {
         assert!(!call());
         // Constructing the context takes the box from the params like this.
         let kept = params.eval_callback;
+        assert!(call());
+        drop(kept);
+    }
+
+    #[test]
+    fn abort_callback_stays_valid_when_box_is_moved() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let params = LlamaContextParams {
+            context_params: unsafe { std::mem::zeroed() },
+            eval_callback: None,
+            abort_callback: None,
+        }
+        .with_abort_callback({
+            let cancel = Arc::clone(&cancel);
+            move || cancel.load(Ordering::Relaxed)
+        });
+        let raw = params.context_params;
+        let call = || unsafe { raw.abort_callback.unwrap()(raw.abort_callback_data) };
+
+        assert!(!call());
+        let kept = params.abort_callback;
+        cancel.store(true, Ordering::Relaxed);
         assert!(call());
         drop(kept);
     }

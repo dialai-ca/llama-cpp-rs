@@ -2,8 +2,8 @@ use std::ffi::c_void;
 use std::num::NonZeroU32;
 
 use super::{
-    KvCacheType, LlamaAttentionType, LlamaContextParams, LlamaContextType, LlamaPoolingType,
-    RopeScalingType,
+    abort_callback_trampoline, KvCacheType, LlamaAttentionType, LlamaContextParams,
+    LlamaContextType, LlamaPoolingType, RopeScalingType,
 };
 
 impl LlamaContextParams {
@@ -226,6 +226,38 @@ impl LlamaContextParams {
         // here).
         let callback_ptr = self.eval_callback.as_mut().unwrap();
         self.context_params.cb_eval_user_data = (&raw mut **callback_ptr).cast::<c_void>();
+        self
+    }
+
+    /// Set a callback polled during `decode`/`encode`; returning `true` aborts the
+    /// call with [`DecodeError::Aborted`](crate::DecodeError::Aborted) or
+    /// [`EncodeError::Aborted`](crate::EncodeError::Aborted).
+    ///
+    /// The callback may run on compute threads across backends, so signal it through
+    /// shared state such as an [`std::sync::atomic::AtomicBool`]. A panic in the
+    /// callback aborts the process.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use std::sync::atomic::{AtomicBool, Ordering};
+    /// # use std::sync::Arc;
+    /// # use llama_cpp_2::context::params::LlamaContextParams;
+    /// let cancel = Arc::new(AtomicBool::new(false));
+    /// let params = LlamaContextParams::default().with_abort_callback({
+    ///     let cancel = Arc::clone(&cancel);
+    ///     move || cancel.load(Ordering::Relaxed)
+    /// });
+    /// ```
+    #[must_use]
+    pub fn with_abort_callback<F>(mut self, callback: F) -> Self
+    where
+        F: Fn() -> bool + Send + Sync + 'static,
+    {
+        let callback_ptr = self.abort_callback.insert(Box::new(callback));
+        self.context_params.abort_callback = Some(abort_callback_trampoline::<F>);
+        self.context_params.abort_callback_data =
+            (&raw const **callback_ptr).cast_mut().cast::<c_void>();
         self
     }
 

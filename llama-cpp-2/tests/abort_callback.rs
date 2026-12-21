@@ -27,22 +27,22 @@ fn callback_controls_cpu_decode() {
             .unwrap(),
     )
     .unwrap();
+    let cancel = Arc::new(AtomicBool::new(true));
     let params = LlamaContextParams::default()
         .with_embeddings(true)
         .with_pooling_type(LlamaPoolingType::Cls)
         .with_attention_type(LlamaAttentionType::NonCausal)
         .with_offload_kqv(false)
-        .with_op_offload(false);
+        .with_op_offload(false)
+        .with_abort_callback({
+            let cancel = Arc::clone(&cancel);
+            move || cancel.load(Ordering::Relaxed)
+        });
     let mut context = model.new_context(&backend, params).unwrap();
     let tokens = model.vocab().tokenize(b"Test cancellation.", true, true);
     let mut batch = LlamaBatch::new(tokens.len(), 1);
     batch.add_sequence(&tokens, 0, true).unwrap();
 
-    let cancel = Arc::new(AtomicBool::new(true));
-    context.set_abort_callback({
-        let cancel = Arc::clone(&cancel);
-        move || cancel.load(Ordering::Relaxed)
-    });
     assert_eq!(context.decode(&mut batch), Err(DecodeError::Aborted));
 
     cancel.store(false, Ordering::Relaxed);
