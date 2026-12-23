@@ -13,8 +13,10 @@ use std::num::NonZeroI32;
 pub struct LlamaBatch<'a> {
     /// The number of tokens the batch was allocated with. they are safe to write to - but not necessarily read from as they are not necessarily initialized
     allocated: usize,
+    /// The number of sequence ids that fit into the `seq_id` row of each token.
+    n_seq_max: usize,
     #[allow(clippy::doc_markdown)]
-    /// The llama_cpp batch. always initialize by `llama_cpp_sys_2::llama_batch_init(allocated, <unknown>, <unknown>)`
+    /// The llama_cpp batch. always initialize by `llama_cpp_sys_2::llama_batch_init(allocated, <unknown>, n_seq_max)`
     pub(crate) llama_batch: llama_batch,
     phantom: PhantomData<&'a [LlamaToken]>,
 }
@@ -30,6 +32,9 @@ pub enum BatchAddError {
     /// There was not enough space in the batch to add the token.
     #[error("Insufficient Space of {0}")]
     InsufficientSpace(usize),
+    /// More sequence ids were given for one token than the batch was created for.
+    #[error("Too many sequence ids for one token, the maximum is {0}")]
+    TooManySequences(usize),
     /// Empty buffer is provided for [`LlamaBatch::get_one`]
     #[error("Empty buffer")]
     EmptyBuffer,
@@ -52,7 +57,8 @@ impl<'a> LlamaBatch<'a> {
     ///
     /// # Errors
     ///
-    /// returns a error if there is insufficient space in the buffer
+    /// returns a error if there is insufficient space in the buffer, or if `seq_ids` has more
+    /// elements than the `n_seq_max` given to [`LlamaBatch::new`]
     pub fn add(
         &mut self,
         LlamaToken(id): LlamaToken,
@@ -64,6 +70,9 @@ impl<'a> LlamaBatch<'a> {
             < usize::try_from(self.n_tokens() + 1).expect("cannot fit n_tokens into a usize")
         {
             return Err(BatchAddError::InsufficientSpace(self.allocated));
+        }
+        if seq_ids.len() > self.n_seq_max {
+            return Err(BatchAddError::TooManySequences(self.n_seq_max));
         }
         let offset = self.llama_batch.n_tokens;
         let offset_usize = usize::try_from(offset).expect("cannot fit n_tokens into a usize");
@@ -150,6 +159,7 @@ impl<'a> LlamaBatch<'a> {
 
         LlamaBatch {
             allocated: n_tokens,
+            n_seq_max: usize::try_from(n_seq_max).unwrap_or(0),
             llama_batch: batch,
             phantom: PhantomData,
         }
@@ -181,6 +191,7 @@ impl<'a> LlamaBatch<'a> {
         };
         let batch = Self {
             allocated: 0,
+            n_seq_max: 0,
             llama_batch: batch,
             phantom: PhantomData,
         };
@@ -453,5 +464,23 @@ impl<'context, 'model> LlamaBatchExt<'context, 'model> {
 impl Drop for LlamaBatchExt<'_, '_> {
     fn drop(&mut self) {
         unsafe { llama_cpp_sys_2::llama_batch_ext_free(self.batch.as_mut_ptr()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BatchAddError, LlamaBatch};
+    use crate::token::LlamaToken;
+
+    #[test]
+    fn add_rejects_more_sequence_ids_than_allocated() {
+        let mut batch = LlamaBatch::new(2, 2);
+
+        assert_eq!(batch.add(LlamaToken::new(1), 0, &[0, 1], true), Ok(()));
+        assert_eq!(
+            batch.add(LlamaToken::new(1), 1, &[0, 1, 2], true),
+            Err(BatchAddError::TooManySequences(2))
+        );
+        assert_eq!(batch.n_tokens(), 1);
     }
 }
