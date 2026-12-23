@@ -151,15 +151,16 @@ impl<'a> LlamaBatch<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if `n_tokens` is greater than `i32::MAX`.
+    /// Panics if `n_tokens` or `n_seq_max` is greater than `i32::MAX`.
     #[must_use]
-    pub fn new(n_tokens: usize, n_seq_max: i32) -> Self {
+    pub fn new(n_tokens: usize, n_seq_max: usize) -> Self {
         let n_tokens_i32 = i32::try_from(n_tokens).expect("cannot fit n_tokens into a i32");
-        let batch = unsafe { llama_batch_init(n_tokens_i32, 0, n_seq_max) };
+        let n_seq_max_i32 = i32::try_from(n_seq_max).expect("cannot fit n_seq_max into a i32");
+        let batch = unsafe { llama_batch_init(n_tokens_i32, 0, n_seq_max_i32) };
 
         LlamaBatch {
             allocated: n_tokens,
-            n_seq_max: usize::try_from(n_seq_max).unwrap_or(0),
+            n_seq_max,
             llama_batch: batch,
             phantom: PhantomData,
         }
