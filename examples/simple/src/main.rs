@@ -9,13 +9,14 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
 use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::ggml_time_us;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::kv_overrides::ParamOverrideValue;
 use llama_cpp_2::model::params::{LlamaModelParams, LlamaSplitMode};
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::sampling::LlamaSampler;
-use llama_cpp_2::{ggml_time_us, send_logs_to_tracing, LogOptions};
+use tracing_subscriber::filter::LevelFilter;
 
 use std::ffi::CString;
 use std::io::Write;
@@ -167,17 +168,24 @@ fn main() -> Result<()> {
         list_devices,
     } = Args::parse();
 
-    if verbose {
-        // tracing_subscriber::fmt().init();
-        tracing_subscriber::fmt::init();
-    }
-    send_logs_to_tracing(LogOptions::default().with_logs_enabled(verbose));
+    let level = if verbose {
+        LevelFilter::DEBUG
+    } else {
+        LevelFilter::INFO
+    };
+    let env_filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(level.into())
+        .from_env()
+        .unwrap();
+    tracing_subscriber::fmt::Subscriber::builder()
+        .with_env_filter(env_filter)
+        .init();
 
     // init LLM
     let backend = LlamaBackend::init()?;
 
     if list_devices {
-        let devices = llama_cpp_2::list_llama_ggml_backend_devices();
+        let devices = llama_cpp_2::list_llama_ggml_backend_devices(&backend);
         for (i, dev) in devices.iter().enumerate() {
             println!("Device {i:>2}: {}", dev.name);
             println!("           Description: {}", dev.description);
@@ -208,7 +216,7 @@ fn main() -> Result<()> {
 
     if let Some(devices) = devices {
         model_params = model_params
-            .with_devices(&devices)
+            .with_devices(&backend, &devices)
             .with_context(|| "invalid device index in --devices")?;
         if main_gpu.is_some() {
             eprintln!("warning: --devices overrides --main-gpu");
@@ -300,7 +308,7 @@ either reduce n_len or increase n_ctx"
     let mut batch = LlamaBatch::new(512, 1);
 
     let last_index: i32 = (tokens_list.len() - 1) as i32;
-    for (i, token) in (0_i32..).zip(tokens_list.into_iter()) {
+    for (i, token) in (0_i32..).zip(tokens_list) {
         // llama_decode will output logits only for the last token of the prompt
         let is_last = i == last_index;
         batch.add(token, i, &[0], is_last)?;
