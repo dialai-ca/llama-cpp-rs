@@ -129,7 +129,7 @@ impl LlamaBackendBuilder {
 /// use llama_cpp_2::model::LlamaModel;
 /// use llama_cpp_2::model::params::LlamaModelParams;
 ///
-/// const BACKEND: LazyLock<LlamaBackend> = LazyLock::new(|| {
+/// static BACKEND: LazyLock<LlamaBackend> = LazyLock::new(|| {
 ///     // Configure the global backend, for example by disabling logging.
 ///     LlamaBackend::builder().with_void_logging(true).init().unwrap()
 /// });
