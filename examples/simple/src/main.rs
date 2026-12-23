@@ -216,7 +216,7 @@ fn main() -> Result<()> {
 
     if let Some(devices) = devices {
         model_params = model_params
-            .with_devices(&devices)
+            .with_devices(&backend, &devices)
             .with_context(|| "invalid device index in --devices")?;
         if main_gpu.is_some() {
             eprintln!("warning: --devices overrides --main-gpu");

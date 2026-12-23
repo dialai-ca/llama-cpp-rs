@@ -1,6 +1,7 @@
 //! A safe wrapper around `llama_model_params`.
 
 use crate::context::params::LlamaContextParams;
+use crate::llama_backend::LlamaBackend;
 use crate::model::params::kv_overrides::KvOverrides;
 use crate::LlamaCppError;
 use std::ffi::{c_char, c_void, CStr};
@@ -641,7 +642,12 @@ impl LlamaModelParams {
     ///
     /// # Errors
     /// Returns `LlamaCppError::BackendDeviceNotFound` if any device index is invalid.
-    pub fn with_devices(mut self, devices: &[usize]) -> Result<Self, LlamaCppError> {
+    // FIXME(madsmtm): Pass in `LlamaBackendDevice` instead of indicies?
+    pub fn with_devices(
+        mut self,
+        _backend: &LlamaBackend,
+        devices: &[usize],
+    ) -> Result<Self, LlamaCppError> {
         for dev in self.devices.iter_mut() {
             *dev = std::ptr::null_mut();
         }
