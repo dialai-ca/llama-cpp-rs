@@ -115,6 +115,10 @@ impl LlamaBackendBuilder {
 ///
 /// This type is proof of said initialization.
 ///
+/// De-initialization is not safely possible, and while dropping this type
+/// will call `llama_backend_free`, it will not allow you to re-initialize the
+/// backend afterwards.
+///
 /// # Examples
 ///
 /// Construct a backend behind a [`LazyLock`][std::sync::LazyLock]:
@@ -249,7 +253,6 @@ impl From<NumaStrategy> for llama_cpp_sys_2::ggml_numa_strategy {
     }
 }
 
-/// Drops the llama backend.
 impl Drop for LlamaBackend {
     fn drop(&mut self) {
         // FIXME(madsmtm): This might be unsound, there might be models or
