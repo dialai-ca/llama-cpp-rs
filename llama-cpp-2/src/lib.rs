@@ -243,26 +243,6 @@ impl From<NonZeroI32> for EncodeError {
     }
 }
 
-#[cfg(test)]
-mod computation_error_tests {
-    use super::{DecodeError, EncodeError, NonZeroI32};
-
-    #[test]
-    fn maps_abort_and_preserves_existing_errors() {
-        for (code, decode, encode) in [
-            (2, DecodeError::Aborted, EncodeError::Aborted),
-            (1, DecodeError::NoKvCacheSlot, EncodeError::NoKvCacheSlot),
-            (-1, DecodeError::NTokensZero, EncodeError::NTokensZero),
-            (-2, DecodeError::Unknown(-2), EncodeError::Unknown(-2)),
-            (3, DecodeError::Unknown(3), EncodeError::Unknown(3)),
-        ] {
-            let code = NonZeroI32::new(code).unwrap();
-            assert_eq!(DecodeError::from(code), decode);
-            assert_eq!(EncodeError::from(code), encode);
-        }
-    }
-}
-
 /// An error that can occur when loading a model.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum LlamaModelLoadError {

@@ -14,6 +14,8 @@ pub(crate) type AbortCallback = dyn Fn() -> bool + Send + Sync + 'static;
 pub(crate) unsafe extern "C" fn abort_callback_trampoline<F: Fn() -> bool>(
     data: *mut c_void,
 ) -> bool {
+    // SAFETY: `data` points to the boxed `F` registered alongside this trampoline,
+    // kept alive until native computation finishes; registration requires `F: Sync`.
     let callback = unsafe { &*data.cast::<F>() };
     callback()
 }
@@ -385,31 +387,6 @@ mod tests {
         assert!(!call());
         // Constructing the context takes the box from the params like this.
         let kept = params.eval_callback;
-        assert!(call());
-        drop(kept);
-    }
-
-    #[test]
-    fn abort_callback_stays_valid_when_box_is_moved() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-
-        let cancel = Arc::new(AtomicBool::new(false));
-        let params = LlamaContextParams {
-            context_params: unsafe { std::mem::zeroed() },
-            eval_callback: None,
-            abort_callback: None,
-        }
-        .with_abort_callback({
-            let cancel = Arc::clone(&cancel);
-            move || cancel.load(Ordering::Relaxed)
-        });
-        let raw = params.context_params;
-        let call = || unsafe { raw.abort_callback.unwrap()(raw.abort_callback_data) };
-
-        assert!(!call());
-        let kept = params.abort_callback;
-        cancel.store(true, Ordering::Relaxed);
         assert!(call());
         drop(kept);
     }

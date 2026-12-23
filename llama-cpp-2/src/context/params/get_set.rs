@@ -176,7 +176,6 @@ impl LlamaContextParams {
     /// });
     /// ```
     #[must_use]
-    #[allow(clippy::missing_panics_doc, reason = "panic is unreachable")]
     pub fn with_eval_callback<F>(mut self, callback: F) -> Self
     where
         // This:
@@ -212,19 +211,16 @@ impl LlamaContextParams {
             callback(tensor, ask)
         }
 
-        self.eval_callback = Some(Box::new(callback));
-        self.context_params.cb_eval = Some(cb_eval::<F>);
         // We've placed the callback on the heap in a `Box`, so it should be
         // fine to put a pointer to it here too.
         //
         // This relies on us holding the box all the way into `LlamaContext`,
         // such that it is only free'd after the context is no longer alive.
         //
-        // Note that we have to do a little dance to extract the pointer out
-        // of the `Option`, that's not very pretty but it seems to be what
-        // Miri wants (it doesn't like us moving the callback after setting it
-        // here).
-        let callback_ptr = self.eval_callback.as_mut().unwrap();
+        // Insert into the `Option` before taking the pointer so the `Box`
+        // isn't moved afterwards (which Miri dislikes).
+        let callback_ptr = self.eval_callback.insert(Box::new(callback));
+        self.context_params.cb_eval = Some(cb_eval::<F>);
         self.context_params.cb_eval_user_data = (&raw mut **callback_ptr).cast::<c_void>();
         self
     }
@@ -234,7 +230,9 @@ impl LlamaContextParams {
     /// [`EncodeError::Aborted`](crate::EncodeError::Aborted).
     ///
     /// The callback may run on compute threads across backends, so signal it through
-    /// shared state such as an [`std::sync::atomic::AtomicBool`]. A panic in the
+    /// shared state such as an [`std::sync::atomic::AtomicBool`]. Cancellation is
+    /// backend-dependent: the CPU backend polls between graph operations, while fully
+    /// GPU-offloaded computation may complete without polling it. A panic in the
     /// callback aborts the process.
     ///
     /// # Examples

@@ -117,10 +117,10 @@ impl<'model> LlamaContext<'model> {
     /// call with [`DecodeError::Aborted`] or [`EncodeError::Aborted`].
     ///
     /// The callback may run on compute threads across backends, so signal it through
-    /// shared state such as an [`std::sync::atomic::AtomicBool`]. Polling is
-    /// backend-dependent: the CPU backend checks between graph operations; the bundled
-    /// Metal backend does not check once GPU work is submitted. A panic in the callback
-    /// aborts the process.
+    /// shared state such as an [`std::sync::atomic::AtomicBool`]. Cancellation is
+    /// backend-dependent: the CPU backend polls between graph operations, while fully
+    /// GPU-offloaded computation may complete without polling it. A panic in the
+    /// callback aborts the process.
     pub fn set_abort_callback<F>(&mut self, callback: F)
     where
         F: Fn() -> bool + Send + Sync + 'static,
@@ -128,7 +128,8 @@ impl<'model> LlamaContext<'model> {
         // `llama_decode`/`llama_encode` dispatch work asynchronously via
         // `ggml_backend_sched_graph_compute_async`, and `llama_set_abort_callback`
         // updates backends without synchronizing first; wait for in-flight work
-        // before replacing or dropping the previous callback.
+        // before replacing or dropping the previous callback:
+        // https://github.com/ggml-org/llama.cpp/issues/35363
         self.synchronize();
         let old = self.abort_callback.take();
         let callback_ptr = self.abort_callback.insert(Box::new(callback));
@@ -159,8 +160,9 @@ impl<'model> LlamaContext<'model> {
 
     /// Decodes the batch.
     ///
-    /// After [`DecodeError::Aborted`], earlier micro-batches may remain in memory; call
-    /// [`Self::clear_kv_cache`] before reusing the context.
+    /// After [`DecodeError::Aborted`], previously processed micro-batches may remain in
+    /// memory; inspect the affected sequences before resuming, or call
+    /// [`Self::clear_kv_cache`] to discard all cached sequences and start over.
     ///
     /// # Errors
     ///

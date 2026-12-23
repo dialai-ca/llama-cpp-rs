@@ -23,7 +23,7 @@ fn callback_controls_cpu_decode() {
         path,
         &LlamaModelParams::default()
             .with_n_gpu_layers(0)
-            .with_devices(&[])
+            .with_devices(&backend, &[])
             .unwrap(),
     )
     .unwrap();
