@@ -35,7 +35,7 @@ impl Default for LlamaBackendBuilder {
 impl LlamaBackendBuilder {
     /// Whether to install a logging callback that does nothing.
     ///
-    /// This can be used as a last resort if logging is found to have has a
+    /// This can be used as a last resort if logging is found to have a
     /// performance impact.
     ///
     /// Default is `false`.
