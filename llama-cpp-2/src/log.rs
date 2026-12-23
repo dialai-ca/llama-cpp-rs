@@ -10,10 +10,13 @@ use tracing::{event, event_enabled, warn, Level};
 ///
 /// Must not be called concurrently with any other llama.cpp function.
 pub(crate) unsafe fn init_void() {
-    // SAFETY: The logger function is correct and doesn't use the data
-    // parameter (so it's fine to pass NULL there).
+    // SAFETY: The logger function is a safe function that doesn't read any of
+    // the passed parameters (including the `data` pointer, so it's fine to
+    // pass NULL there), so there are no possibilities for unsafety from
+    // calling it.
     //
-    // Caller upholds that nothing is concurrently accessing the logger.
+    // Caller upholds that nothing is concurrently accessing the logger (so
+    // it's safe for us to mutate here).
     unsafe {
         llama_cpp_sys_2::llama_log_set(Some(log_disabled), null_mut());
         #[cfg(feature = "mtmd")]
@@ -28,10 +31,13 @@ pub(crate) unsafe fn init_void() {
 ///
 /// Must not be called concurrently with any other llama.cpp function.
 pub(crate) unsafe fn init_tracing() {
-    // SAFETY: The logger function is correct and doesn't use the data
-    // parameter (so it's fine to pass NULL there).
+    // SAFETY: The logger function accesses the passed-in values safely and
+    // only for the duration of the function call (e.g. it doesn't try to
+    // mutate or store the `text` pointer in a static for later use) and
+    // doesn't use the `data` pointer (so we can pass NULL there).
     //
-    // Caller upholds that nothing is concurrently accessing the logger.
+    // Caller upholds that nothing is concurrently accessing the logger (so
+    // it's safe for us to mutate here).
     unsafe {
         llama_cpp_sys_2::llama_log_set(Some(logs_to_tracing::<Llama>), null_mut());
 
@@ -54,6 +60,9 @@ extern "C" fn log_disabled(
     // Intentionally a no-op
 }
 
+/// # Safety
+///
+/// `text` must point to a valid C string for the duration of this function.
 unsafe extern "C" fn logs_to_tracing<M: Module>(
     level: llama_cpp_sys_2::ggml_log_level,
     text: *const ::std::os::raw::c_char,
