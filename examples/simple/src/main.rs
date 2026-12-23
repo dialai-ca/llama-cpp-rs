@@ -185,7 +185,7 @@ fn main() -> Result<()> {
     let backend = LlamaBackend::init()?;
 
     if list_devices {
-        let devices = llama_cpp_2::list_llama_ggml_backend_devices();
+        let devices = llama_cpp_2::list_llama_ggml_backend_devices(&backend);
         for (i, dev) in devices.iter().enumerate() {
             println!("Device {i:>2}: {}", dev.name);
             println!("           Description: {}", dev.description);

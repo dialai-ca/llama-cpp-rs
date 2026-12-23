@@ -18,6 +18,7 @@ use std::ffi::{c_char, CStr, CString, NulError};
 use std::fmt::Debug;
 use std::num::NonZeroI32;
 
+use crate::llama_backend::LlamaBackend;
 use crate::llama_batch::BatchAddError;
 use std::os::raw::c_int;
 use std::path::PathBuf;
@@ -485,7 +486,7 @@ pub struct LlamaBackendDevice {
 
 /// List ggml backend devices
 #[must_use]
-pub fn list_llama_ggml_backend_devices() -> Vec<LlamaBackendDevice> {
+pub fn list_llama_ggml_backend_devices(_backend: &LlamaBackend) -> Vec<LlamaBackendDevice> {
     let mut devices = Vec::new();
     for i in 0..unsafe { llama_cpp_sys_2::ggml_backend_dev_count() } {
         fn cstr_to_string(ptr: *const c_char) -> String {
