@@ -165,6 +165,9 @@ pub enum DecodeError {
     /// An unknown error occurred.
     #[error("Decode Error {0}: unknown")]
     Unknown(c_int),
+    /// The abort callback requested cancellation.
+    #[error("Decode Error 2: aborted")]
+    Aborted,
 }
 
 /// Failed to decode a batch.
@@ -179,6 +182,9 @@ pub enum EncodeError {
     /// An unknown error occurred.
     #[error("Encode Error {0}: unknown")]
     Unknown(c_int),
+    /// The abort callback requested cancellation.
+    #[error("Encode Error 2: aborted")]
+    Aborted,
 }
 
 /// Fetching embeddings failed.
@@ -217,6 +223,7 @@ pub enum GrammarError {
 impl From<NonZeroI32> for DecodeError {
     fn from(value: NonZeroI32) -> Self {
         match value.get() {
+            2 => DecodeError::Aborted,
             1 => DecodeError::NoKvCacheSlot,
             -1 => DecodeError::NTokensZero,
             i => DecodeError::Unknown(i),
@@ -228,6 +235,7 @@ impl From<NonZeroI32> for DecodeError {
 impl From<NonZeroI32> for EncodeError {
     fn from(value: NonZeroI32) -> Self {
         match value.get() {
+            2 => EncodeError::Aborted,
             1 => EncodeError::NoKvCacheSlot,
             -1 => EncodeError::NTokensZero,
             i => EncodeError::Unknown(i),
