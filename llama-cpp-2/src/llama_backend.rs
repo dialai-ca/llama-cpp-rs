@@ -1,6 +1,10 @@
 //! Representation of an initialized llama backend
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    ffi::CString,
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use tracing::debug_span;
 
@@ -19,6 +23,7 @@ pub struct LlamaBackendBuilder {
     void_logging: bool,
     stderr_logging: bool,
     numa_strategy: NumaStrategy,
+    dynamic_backends_dir: Option<PathBuf>,
 }
 
 impl Default for LlamaBackendBuilder {
@@ -28,6 +33,7 @@ impl Default for LlamaBackendBuilder {
             void_logging: false,
             stderr_logging: false,
             numa_strategy: NumaStrategy::DISABLED,
+            dynamic_backends_dir: None,
         }
     }
 }
@@ -67,6 +73,18 @@ impl LlamaBackendBuilder {
         self
     }
 
+    /// Override the directory to search for dynamic backends in.
+    ///
+    /// Default is to read from the default search paths:
+    /// - The baked in [`llama_cpp_sys_2::BACKENDS_DIR`] (if enabled).
+    /// - The [executable][std::env::current_exe]'s parent directory.
+    /// - The process' [current directory][std::env::current_dir].
+    #[inline]
+    pub fn with_dynamic_backends_dir(mut self, dynamic_backends_dir: impl Into<PathBuf>) -> Self {
+        self.dynamic_backends_dir = Some(dynamic_backends_dir.into());
+        self
+    }
+
     /// Initialize the global llama.cpp state.
     ///
     /// # Errors
@@ -95,6 +113,18 @@ impl LlamaBackendBuilder {
             // Default to tracing.
             // SAFETY: Same as above.
             unsafe { log::init_tracing() };
+        }
+
+        if let Some(dynamic_backends_dir) = self.dynamic_backends_dir {
+            let s = CString::new(
+                dynamic_backends_dir
+                    .to_str()
+                    .expect("path must be valid UTF-8"),
+            )
+            .expect("path must not contain null bytes");
+
+            // SAFETY: The C string is a valid pointer, and the backends
+            unsafe { llama_cpp_sys_2::ggml_backend_load_all_from_path(s.as_ptr()) }
         }
 
         // SAFETY: This is done once, before anything else has a chance to
@@ -258,28 +288,6 @@ impl Drop for LlamaBackend {
         // FIXME(madsmtm): This might be unsound, there might be models or
         // contexts etc. still loaded while dropping the backend.
         unsafe { llama_cpp_sys_2::llama_backend_free() }
-    }
-}
-
-/// Load GGML backend modules from the given directory.
-///
-/// Call this before [`LlamaBackend::init`] to enable runtime hardware selection
-/// (Vulkan, CPU-AVX512, CPU-AVX2, etc.) when built with the `dynamic-backends` feature.
-#[cfg(feature = "dynamic-backends")]
-pub fn load_backends_from_path(path: &std::path::Path) {
-    let s = std::ffi::CString::new(path.to_str().expect("path must be valid UTF-8"))
-        .expect("path must not contain null bytes");
-    unsafe { llama_cpp_sys_2::ggml_backend_load_all_from_path(s.as_ptr()) }
-}
-
-/// Load GGML backend modules from the compile-time default directory ([`BACKENDS_DIR`]).
-///
-/// This is a no-op when `BACKENDS_DIR` is `None` (static builds or development builds
-/// that have not set `GGML_BACKENDS_DIR`).
-#[cfg(feature = "dynamic-backends")]
-pub fn load_backends() {
-    if let Some(dir) = llama_cpp_sys_2::BACKENDS_DIR {
-        load_backends_from_path(std::path::Path::new(dir));
     }
 }
 
