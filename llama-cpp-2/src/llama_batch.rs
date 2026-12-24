@@ -337,6 +337,31 @@ impl<'context, 'model> LlamaBatchExt<'context, 'model> {
         })
     }
 
+    /// Sets the state embedding of an entry from host memory, such as the hidden
+    /// state an MTP context pairs with a token. `state` is one row.
+    ///
+    /// Use [`Self::set_embedding_state_row`] when the state is still in the
+    /// device buffer of another context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid entry, a row of the wrong width, or a
+    /// context that takes no state embeddings.
+    pub fn set_embedding_state(
+        &mut self,
+        index: i32,
+        state: &[f32],
+    ) -> Result<(), BatchExtEntryError> {
+        let embd = llama_cpp_sys_2::llama_embd {
+            data: state.as_ptr(),
+            n_rows: 1,
+            n_embd: state.len(),
+        };
+        entry_result(unsafe {
+            llama_cpp_sys_2::llama_batch_ext_set_embd_state(self.batch.as_mut_ptr(), index, embd)
+        })
+    }
+
     /// Adds a sequence to an existing batch entry.
     ///
     /// # Errors

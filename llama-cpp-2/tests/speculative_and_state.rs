@@ -124,6 +124,18 @@ fn extended_batch_validates_state_rows_and_entry_configuration() {
 }
 
 #[test]
+fn extended_batch_rejects_host_state_in_a_context_that_takes_none() {
+    let model = create_model();
+    let mut context = create_context(&model);
+    let mut batch = LlamaBatchExt::new(&mut context);
+    let index = batch.add_token(0, LlamaToken(0)).unwrap();
+    // Only MTP and LiliCorr contexts take state embeddings.
+    let state = [0.0; EMBEDDING_WIDTH];
+    assert!(batch.set_embedding_state(index, &state).is_err());
+    assert!(batch.set_embedding_state(index + 1, &state).is_err());
+}
+
+#[test]
 fn extended_decode_exposes_layer_inputs_and_state_copy_respects_slice_bounds() {
     let model = create_model();
     let mut context = create_context(&model);
