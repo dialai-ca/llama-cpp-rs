@@ -245,6 +245,22 @@ impl LlamaContextParams {
         self.context_params.n_rs_seq
     }
 
+    /// Set the maximum number of outputs (rows of logits or embeddings) in a batch.
+    ///
+    /// The compute buffer is sized for this many rows. The default of `0` means `n_batch`.
+    /// Decoding a batch with more outputs aborts the process.
+    #[must_use]
+    pub fn with_n_outputs_max(mut self, n_outputs_max: u32) -> Self {
+        self.context_params.n_outputs_max = n_outputs_max;
+        self
+    }
+
+    /// Get the maximum number of outputs in a batch, where `0` means `n_batch`.
+    #[must_use]
+    pub fn n_outputs_max(&self) -> u32 {
+        self.context_params.n_outputs_max
+    }
+
     /// Set the llama.cpp context type.
     #[must_use]
     pub fn with_context_type(mut self, context_type: LlamaContextType) -> Self {
