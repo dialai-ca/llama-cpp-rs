@@ -81,7 +81,7 @@ pub struct MtmdCliParams {
 #[allow(missing_debug_implementations)]
 pub struct MtmdCliContext<'a> {
     /// The MTMD context for multimodal processing.
-    pub mtmd_ctx: MtmdContext,
+    pub mtmd_ctx: MtmdContext<'a>,
     /// The batch used for processing tokens.
     pub batch: LlamaBatch<'a>,
     /// The list of loaded bitmaps (images/audio).
@@ -100,7 +100,7 @@ impl<'a> MtmdCliContext<'a> {
     /// # Errors
     pub fn new(
         params: &MtmdCliParams,
-        model: &LlamaModel,
+        model: &'a LlamaModel,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         // Initialize MTMD context
         let mtmd_params = MtmdContextParams {
