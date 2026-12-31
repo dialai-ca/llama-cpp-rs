@@ -158,23 +158,31 @@ pub struct MtmdInputText {
 ///
 /// This represents an initialized multimodal context that can process
 /// text, images, and audio through llama.cpp's multimodal interface.
+///
+/// `'model` is the lifetime of the text model that was passed to
+/// [`MtmdContext::init_from_file`].
 #[derive(Debug)]
-pub struct MtmdContext {
+pub struct MtmdContext<'model> {
     context: Ptr<llama_cpp_sys_2::mtmd_context>,
+    phantom: PhantomData<&'model LlamaModel>,
 }
 
 // SAFETY: `mtmd_context` tokenization is thread safe.
 //
 // Note that evaluation and encoding is not thread-safe, but we ensure this
 // doesn't happen on multiple threads by making those methods take `&mut`.
-unsafe impl Send for MtmdContext {}
+unsafe impl Send for MtmdContext<'_> {}
 // SAFETY: Same as above.
 // Unlike `LlamaContext`, this context doesn't need to synchronize at various
 // points, so there's no danger there.
-unsafe impl Sync for MtmdContext {}
+unsafe impl Sync for MtmdContext<'_> {}
 
-impl MtmdContext {
+impl<'model> MtmdContext<'model> {
     /// Initialize MTMD context from a multimodal projection file.
+    ///
+    /// The returned context keeps pointers to `text_model` and its vocabulary,
+    /// so it borrows the model. Dropping the model while the context is still
+    /// in use is a compile error.
     ///
     /// # Arguments
     ///
@@ -191,9 +199,31 @@ impl MtmdContext {
     /// This function will return an error if:
     /// - The path cannot be converted to a C string
     /// - The underlying C function returns null (indicating initialization failure)
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use llama_cpp_2::{model::LlamaModel, mtmd::*};
+    /// # fn example(model: LlamaModel) -> Result<(), Box<dyn std::error::Error>> {
+    /// let ctx = MtmdContext::init_from_file("mmproj.gguf", &model, &MtmdContextParams::default())?;
+    /// drop(ctx);
+    /// drop(model);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// # use llama_cpp_2::{model::LlamaModel, mtmd::*};
+    /// # fn example(model: LlamaModel) -> Result<(), Box<dyn std::error::Error>> {
+    /// let ctx = MtmdContext::init_from_file("mmproj.gguf", &model, &MtmdContextParams::default())?;
+    /// drop(model);
+    /// drop(ctx);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn init_from_file(
         mmproj_path: &str,
-        text_model: &LlamaModel,
+        text_model: &'model LlamaModel,
         params: &MtmdContextParams,
     ) -> Result<Self, MtmdInitError> {
         let path_cstr = CString::new(mmproj_path)?;
@@ -208,7 +238,10 @@ impl MtmdContext {
         };
 
         let context = Ptr::new(context).ok_or(MtmdInitError::NullResult)?;
-        Ok(Self { context })
+        Ok(Self {
+            context,
+            phantom: PhantomData,
+        })
     }
 
     /// Check whether non-causal attention mask is needed before `llama_decode`.
@@ -349,7 +382,7 @@ impl MtmdContext {
     }
 }
 
-impl Drop for MtmdContext {
+impl Drop for MtmdContext<'_> {
     fn drop(&mut self) {
         unsafe { llama_cpp_sys_2::mtmd_free(self.context.as_mut_ptr()) }
     }
